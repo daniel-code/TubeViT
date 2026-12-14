@@ -26,7 +26,7 @@ isort .
 python scripts/convert_vit_weight.py
 
 # Train on UCF101 (metadata is cached to ucf101-{train,val}-meta.pickle
-# at repo root on first run; these ~24 MB pickles are committed).
+# at repo root on first run; these ~24 MB pickles are gitignored via *.pickle).
 python scripts/train.py -r <dataset-root> -a <annotation-path>
 python scripts/train.py -r ... -a ... --fast-dev-run   # quick sanity run
 
