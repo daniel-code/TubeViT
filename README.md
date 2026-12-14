@@ -43,9 +43,10 @@ Download UCF101 and its annotation split. Paths follow the layout expected by [
 
 ### 2. Convert a ViT-B/16 checkpoint to TubeViT
 
-Inflates `torchvision.ViT_B_16_Weights.DEFAULT` into a TubeViT-compatible weight file. The 2D patch-embedding kernel is
-bilinearly resized to 8×8, a temporal dim is unsqueezed and repeated 8× (then divided by 8) to seed the tokenizer's 3D
-conv.
+Inflates `torchvision.ViT_B_16_Weights.DEFAULT` into a TubeViT-compatible weight file. Each tube's 3D kernel is built
+from the 2D 16×16 patch-embedding kernel (antialiased resize × area ratio, repeated over time ÷ temporal size), so every
+tube responds to constant input like the original patch; the pretrained patch bias is reused, and the fixed sincos
+position embedding is rescaled to the norm of ViT's learned one so it does not drown the tube tokens.
 
 ```bash
 python scripts/convert_vit_weight.py

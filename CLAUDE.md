@@ -41,7 +41,11 @@ python scripts/infernce.py <video-path> -m <checkpoint.ckpt> --label-path <class
 tensorboard --logdir logs        # training logger writes logs/TubeViT/...
 ```
 
-There is no test suite.
+Tests (pytest, model-level only; no data or GPU needed):
+
+```bash
+uv run pytest -q tests
+```
 
 ## Architecture
 

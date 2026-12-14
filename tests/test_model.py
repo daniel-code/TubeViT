@@ -106,6 +106,16 @@ class TestSparseTubesTokenizer:
     def test_output_shape_interpolated(self, tokenizer_interpolated, video):
         assert tokenizer_interpolated(video).shape == (BATCH_SIZE, TOTAL_TOKENS, HIDDEN_DIM)
 
+    def test_interpolated_resize_preserves_constant_response(self, tokenizer_interpolated, video):
+        # a kernel that is constant over (t, h, w) resizes exactly, so with the volume-ratio rescale every
+        # tube must respond to constant input exactly like the base tube
+        tok = tokenizer_interpolated
+        with torch.no_grad():
+            per_channel = torch.randn(HIDDEN_DIM, 3, 1, 1, 1)
+            tok.conv_proj_weight.copy_(per_channel.expand_as(tok.conv_proj_weight))
+            out = tok(torch.ones_like(video))
+        torch.testing.assert_close(out, out[:, :1].expand_as(out), rtol=1e-4, atol=1e-3)
+
     def test_s2d_output_shape(self, tokenizer_s2d, video):
         assert tokenizer_s2d(video).shape == (BATCH_SIZE, TOTAL_TOKENS_S2D, HIDDEN_DIM)
 
