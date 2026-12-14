@@ -105,11 +105,14 @@ class SparseTubesTokenizer(nn.Module):
         for i in range(len(self.kernel_sizes)):
             tf, sf = self.s2d_factors[i]
             if self.interpolated_kernels:
-                weight = (
-                    self.conv_proj_weight
-                    if i == 0
-                    else F.interpolate(self.conv_proj_weight, self.kernel_sizes[i], mode="trilinear")
-                )
+                if i == 0:
+                    weight = self.conv_proj_weight
+                else:
+                    # rescale by the volume ratio so the resized kernel keeps the base kernel's
+                    # response to constant input (otherwise tube magnitudes drift by up to 2x)
+                    weight = F.interpolate(self.conv_proj_weight, self.kernel_sizes[i], mode="trilinear") * (
+                        math.prod(self.kernel_sizes[0]) / math.prod(self.kernel_sizes[i])
+                    )
             else:
                 weight = self.conv_proj_weights[i]
 

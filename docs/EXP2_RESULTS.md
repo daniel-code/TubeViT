@@ -43,3 +43,27 @@
 - Best 權重（monitor `val_acc`）：`logs/TubeViT/version_{8,9,10}/checkpoints/best-*.ckpt`。A 的 best（ep5）≠ final，評估時要指定 best。
 - `checkpoints/last{,-v1,-v2}.ckpt`：2026-07-14 16:24 那一輪 `--fast-dev-run` 預跑產生的 1-step 權重，沒有實驗價值。
 - `logs/TubeViT/version_11`：2026-10-13 依 `train.sh` 的 B1 設定（20 epochs、無 label smoothing）啟動，跑到 step 49 就中斷，沒有 val 點，與 B2 無關。
+
+## 根因（2026-12-14 追查）
+
+B2 偏低的主因是預訓練特徵在 tokenizer 這一層就被破壞了，不是訓練設定的問題。encoder 權重本身都有正確載入。
+
+驗證方式：把 Imagenette 圖片複製成靜態影片，送進 TubeViT 的 tokenizer + pos_embedding，再用原版 ViT-B/16 的 CLS token、encoder 和 ImageNet head 做 zero-shot（10 類，每類 30 張）。
+
+| 情境 | zero-shot |
+|---|---|
+| 原版 ViT-B/16 | 100% |
+| 原版 patch token + TubeViT 的 sincos pos | 22% |
+| B2 用的權重檔（539 個 tube token + sincos pos） | 10%（等於隨機猜） |
+| 修正後的 independent 權重檔 | 83.7% |
+| 修正後的 interpolated 權重檔 | 77.7% |
+
+1. **sincos 位置編碼的數值大小錯誤**：每個 token 的 norm 約 19.6，預訓練學習式 pos embedding 約 1.4，tube token 約 0.4–1.2。位置訊號壓過內容，encoder 等於只看到位置。
+2. **kernel 推算的強度錯誤**：空間縮小時沒乘回面積比，時間方向一律除以 8 而不是除以實際的 kt，導致各 tube 的響應只有原本 patch 的 1/13–1/5。另外預訓練的 `conv_proj.bias` 被丟掉了。
+
+修正已在 `scripts/convert_vit_weight.py`（`inflate_patch_kernel`、bias 沿用、pos 縮放）和 `tubevit/model.py`（interpolated 模式 runtime resize 補上體積比）完成，三個 `.pt` 權重檔都已重建。
+
+影響：
+- **B2 三組（含 B1）的數字都建立在這個 bug 上，Table 5 / 7e 需要用新權重重跑。**
+- interpolated 模式的 forward 改了，`models/b2_c_interpolated.ckpt` 用現在的 code 評估，結果不會跟訓練時一致。
+- EXP.md §4 說「C 的 step-0 tokenizer 輸出與 A 實質等價」並不精確：修正後 A/C 在 step 0 的 zero-shot 是 83.7% / 77.7%。這個差距屬於共用 kernel 這個 treatment 本身。
