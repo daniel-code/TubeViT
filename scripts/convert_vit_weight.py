@@ -19,7 +19,15 @@ from tubevit.model import TubeViT
     default="tubevit_b_(a+iv)+(d+v)+(e+iv)+(f+v).pt",
     help="output model weight name.",
 )
-def main(num_classes, frames_per_clip, video_size, output_path):
+@click.option(
+    "--interpolated-kernels",
+    is_flag=True,
+    default=False,
+    show_default=True,
+    help="Produce weights for the interpolated-kernel variant (single shared kernel). "
+    "Default produces independent per-tube weights (paper main results).",
+)
+def main(num_classes, frames_per_clip, video_size, output_path, interpolated_kernels):
     x = np.random.random((1, 3, frames_per_clip, video_size[0], video_size[1]))
     x = Tensor(x)
     print("x: ", x.shape)
@@ -35,26 +43,49 @@ def main(num_classes, frames_per_clip, video_size, output_path):
         num_heads=12,
         hidden_dim=768,
         mlp_dim=3072,
+        interpolated_kernels=interpolated_kernels,
     )
 
     weights = ViT_B_16_Weights.DEFAULT.get_state_dict(progress=True)
-
-    # inflated vit path convolution layer weight
-    conv_proj_weight = weights["conv_proj.weight"]
-    conv_proj_weight = F.interpolate(conv_proj_weight, (8, 8), mode="bilinear")
-    conv_proj_weight = torch.unsqueeze(conv_proj_weight, dim=2)
-    conv_proj_weight = conv_proj_weight.repeat(1, 1, 8, 1, 1)
-    conv_proj_weight = conv_proj_weight / 8.0
-
-    # remove missmatch parameters
-    weights.pop("encoder.pos_embedding")
+    patch_weight = weights.pop("conv_proj.weight")  # (768, 3, 16, 16)
+    patch_bias = weights.pop("conv_proj.bias")
+    vit_pos = weights.pop("encoder.pos_embedding")  # (1, 197, 768), learned
     weights.pop("heads.head.weight")
     weights.pop("heads.head.bias")
 
     model.load_state_dict(weights, strict=False)
-    model.sparse_tubes_tokenizer.conv_proj_weight = torch.nn.Parameter(conv_proj_weight, requires_grad=True)
+
+    tokenizer = model.sparse_tubes_tokenizer
+    kernel_sizes = [tokenizer.kernel_sizes[0]] if interpolated_kernels else tokenizer.kernel_sizes
+    kernels = [inflate_patch_kernel(patch_weight, k) for k in kernel_sizes]
+    if interpolated_kernels:
+        tokenizer.conv_proj_weight = torch.nn.Parameter(kernels[0])
+    else:
+        for i, w in enumerate(kernels):
+            tokenizer.conv_proj_weights[i] = torch.nn.Parameter(w)
+    for b in tokenizer.conv_proj_biases:
+        b.data.copy_(patch_bias)
+
+    # The fixed 3D sincos table has per-token norm ~sqrt(hidden_dim / 2) (~19.6), about 14x the
+    # pretrained learned pos embedding (~1.4). At that scale it drowns the patch tokens and the
+    # pretrained encoder sees mostly position (ImageNet zero-shot drops to near chance), so match
+    # it to the pretrained scale. pos_embedding is a buffer, so the scale travels with the weight file.
+    pos = model.pos_embedding
+    pos.mul_(vit_pos[0, 1:].norm(dim=-1).mean() / pos.norm(dim=-1).mean())
 
     torch.save(model.state_dict(), output_path)
+
+
+def inflate_patch_kernel(weight: Tensor, kernel_size) -> Tensor:
+    """Inflate a 2D ViT patch kernel (D, C, H, W) to a 3D tube kernel (D, C, kt, kh, kw).
+
+    Scaled so the tube responds to spatio-temporally constant input like the original patch did:
+    the spatial resize is multiplied by the area ratio and the temporal repeat is divided by kt.
+    """
+    kt, kh, kw = kernel_size
+    h, w = weight.shape[-2:]
+    weight = F.interpolate(weight, (kh, kw), mode="bilinear", antialias=True) * (h * w) / (kh * kw)
+    return weight.unsqueeze(2).repeat(1, 1, kt, 1, 1) / kt
 
 
 if __name__ == "__main__":

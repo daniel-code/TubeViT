@@ -142,3 +142,16 @@ lightning_logs
 
 # ignore dataset
 data/
+
+# tensorboard log
+*logs/
+
+# macOS
+.DS_Store
+
+# training checkpoints
+*.ckpt
+
+# Claude Code local machine-specific config
+.claude/settings.local.json
+.claude/scheduled_tasks.lock

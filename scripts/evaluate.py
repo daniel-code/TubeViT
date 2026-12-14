@@ -2,15 +2,13 @@ import os
 import pickle
 
 import click
+import lightning.pytorch as pl
 import matplotlib.pyplot as plt
-import pytorch_lightning as pl
 import seaborn as sns
 import torch
-from pytorchvideo.transforms import Normalize
 from torch.utils.data import DataLoader, RandomSampler
 from torchmetrics.functional import accuracy, auroc, confusion_matrix, f1_score
-from torchvision.transforms import transforms as T
-from torchvision.transforms._transforms_video import ToTensorVideo
+from torchvision.transforms import v2
 
 from tubevit.dataset import MyUCF101
 from tubevit.model import TubeViTLightningModule
@@ -24,7 +22,21 @@ from tubevit.model import TubeViTLightningModule
 @click.option("-nc", "--num-classes", type=int, default=101, help="num of classes of dataset.")
 @click.option("-b", "--batch-size", type=int, default=32, help="batch size.")
 @click.option("-f", "--frames-per-clip", type=int, default=32, help="frame per clip.")
+@click.option(
+    "-s",
+    "--step-between-clips",
+    type=int,
+    default=32,
+    show_default=True,
+    help="Frame stride between consecutive clips (32 = non-overlapping).",
+)
 @click.option("-v", "--video-size", type=click.Tuple([int, int]), default=(224, 224), help="frame per clip.")
+@click.option(
+    "--num-samples",
+    type=int,
+    default=None,
+    help="Evaluate on a random subset of this many clips (default: full validation set).",
+)
 @click.option("--num-workers", type=int, default=0)
 @click.option("--seed", type=int, default=42, help="random seed.")
 @click.option("--verbose", type=bool, is_flag=True, show_default=True, default=False, help="Show input video")
@@ -36,7 +48,9 @@ def main(
     num_classes,
     batch_size,
     frames_per_clip,
+    step_between_clips,
     video_size,
+    num_samples,
     num_workers,
     seed,
     verbose,
@@ -47,11 +61,13 @@ def main(
         labels = f.read().splitlines()
         labels = list(map(lambda x: x.split(" ")[-1], labels))
 
-    test_transform = T.Compose(
+    test_transform = v2.Compose(
         [
-            ToTensorVideo(),
-            T.Resize(size=video_size),
-            Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+            v2.Lambda(lambda x: x.permute(0, 3, 1, 2)),  # THWC→TCHW uint8
+            v2.Resize(size=video_size, antialias=True),
+            v2.ToDtype(torch.float32, scale=True),
+            v2.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+            v2.Lambda(lambda x: x.permute(1, 0, 2, 3)),  # TCHW→CTHW
         ]
     )
 
@@ -66,6 +82,7 @@ def main(
         annotation_path=annotation_path,
         _precomputed_metadata=val_precomputed_metadata,
         frames_per_clip=frames_per_clip,
+        step_between_clips=step_between_clips,
         train=False,
         output_format="THWC",
         transform=test_transform,
@@ -75,13 +92,13 @@ def main(
         with open(val_metadata_file, "wb") as f:
             pickle.dump(val_set.metadata, f, protocol=pickle.HIGHEST_PROTOCOL)
 
-    val_sampler = RandomSampler(val_set, num_samples=len(val_set) // 5000)
+    val_sampler = RandomSampler(val_set, num_samples=num_samples) if num_samples is not None else None
     val_dataloader = DataLoader(
         val_set,
         batch_size=batch_size,
         num_workers=num_workers,
         shuffle=False,
-        drop_last=True,
+        drop_last=False,
         sampler=val_sampler,
     )
 
