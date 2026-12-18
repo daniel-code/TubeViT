@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # B3 = B2 rerun (EXP.md §2/§3 recipe, unchanged) with the corrected tube-tokenizer
-# init from PR #28. Runs Arm A -> C -> B (~29 h on an RTX 4080).
+# init from PR #28. Runs Arm A -> C -> B (~10 h per arm on an RTX 4080).
 #
-# One-click:   bash scripts/run_b3.sh
+# One-click:   bash scripts/run_b3.sh                       # seed 42, arms A C B
+#              SEEDS="43 44" ARMS="A C" bash scripts/run_b3.sh   # Table 7e extra seeds
+#   SEEDS / ARMS are space-separated; runs loop seed-major (A43, C43, A44, C44).
 #   Detaches itself (setsid + nohup), so closing the terminal or the launching
 #   Claude task does not stop it. Re-running it while it is alive is refused;
 #   re-running after a crash/reboot skips arms whose checkpoint already exists.
@@ -11,10 +13,20 @@
 # Status:      grep '===' logs/b3_experiment.log
 # Stop:        kill -- -$(cat logs/b3.pid)
 #
-# Outputs:     models/b3_{a_video_only,c_interpolated,b_joint}.ckpt
+# Outputs:     models/b3_{a_video_only,c_interpolated,b_joint}.ckpt     (seed 42)
+#              models/b3_{a_video_only,c_interpolated,b_joint}_s<N>.ckpt (other seeds)
 #              logs/TubeViT/version_N per arm (recorded in the log)
 #              logs/b3.done once every arm has finished
 set -u
+
+SEEDS="${SEEDS:-42}"
+ARMS="${ARMS:-A C B}"
+for a in $ARMS; do
+    [[ $a == A || $a == B || $a == C ]] || { echo "ARMS must be from: A B C (got '$a')"; exit 1; }
+done
+for s in $SEEDS; do
+    [[ $s =~ ^[0-9]+$ ]] || { echo "SEEDS must be integers (got '$s')"; exit 1; }
+done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA_ROOT="${DATA_ROOT:-$REPO_ROOT/data/raw}"
@@ -35,8 +47,8 @@ if [[ -z "${B3_DETACHED:-}" ]]; then
         echo "Another scripts/train.py is running; refusing to share the GPU."
         exit 1
     fi
-    B3_DETACHED=1 setsid nohup bash "$0" "$@" >>"$LOG" 2>&1 </dev/null &
-    echo "B3 started (pid $!). Log: $LOG"
+    SEEDS="$SEEDS" ARMS="$ARMS" B3_DETACHED=1 setsid nohup bash "$0" "$@" >>"$LOG" 2>&1 </dev/null &
+    echo "B3 started (pid $!, seeds: $SEEDS, arms: $ARMS). Log: $LOG"
     exit 0
 fi
 
@@ -44,7 +56,7 @@ echo $$ >"$PIDFILE"
 rm -f "$DONEFILE"
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 
-log "=== B3 start — commit $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- tubevit scripts/train.py scripts/convert_vit_weight.py || echo ' (dirty)') ==="
+log "=== B3 start — seeds [$SEEDS], arms [$ARMS], commit $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- tubevit scripts/train.py scripts/convert_vit_weight.py || echo ' (dirty)') ==="
 
 # Rebuild both weight files from the current code so no pre-fix file can slip in.
 log "=== converting weights ==="
@@ -85,13 +97,23 @@ COMMON_ARGS=(
     --lr 5e-5 --weight-decay 0.001 --warmup-steps 200
     --dropout 0.1 --attention-dropout 0.1 --label-smoothing 0.1
     --num-workers 2
-    --seed 42
 )
 
-run_arm "Arm A" b3_a_video_only.ckpt weights_b3_independent.pt "${COMMON_ARGS[@]}"
-run_arm "Arm C" b3_c_interpolated.ckpt weights_b3_interpolated.pt "${COMMON_ARGS[@]}" --interpolated-kernels
-run_arm "Arm B" b3_b_joint.ckpt weights_b3_independent.pt "${COMMON_ARGS[@]}" \
-    --image-dataset-path "$DATA_ROOT/imagenette2-320" --image-num-classes 10
+for seed in $SEEDS; do
+    sfx=""
+    [[ $seed == 42 ]] || sfx="_s$seed"  # seed 42 keeps the original B3 names
+    for arm in $ARMS; do
+        case $arm in
+        A) run_arm "Arm A seed $seed" "b3_a_video_only$sfx.ckpt" weights_b3_independent.pt \
+            "${COMMON_ARGS[@]}" --seed "$seed" ;;
+        C) run_arm "Arm C seed $seed" "b3_c_interpolated$sfx.ckpt" weights_b3_interpolated.pt \
+            "${COMMON_ARGS[@]}" --seed "$seed" --interpolated-kernels ;;
+        B) run_arm "Arm B seed $seed" "b3_b_joint$sfx.ckpt" weights_b3_independent.pt \
+            "${COMMON_ARGS[@]}" --seed "$seed" \
+            --image-dataset-path "$DATA_ROOT/imagenette2-320" --image-num-classes 10 ;;
+        esac
+    done
+done
 
 # Leave the default-named weight file as the independent one (what train.py expects by default).
 cp weights_b3_independent.pt "$TRAIN_WEIGHT"
