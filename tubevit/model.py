@@ -458,7 +458,8 @@ class TubeViTLightningModule(pl.LightningModule):
         self.log("lr", self.optimizers().optimizer.param_groups[0]["lr"], on_step=False, on_epoch=True)
 
     def configure_optimizers(self):
-        optimizer = optim.Adam(self.model.parameters(), lr=self.lr, weight_decay=self.weight_decay)
+        # self.parameters(), not self.model.parameters(): image_head lives on this module
+        optimizer = optim.Adam(self.parameters(), lr=self.lr, weight_decay=self.weight_decay)
         total_steps = self.trainer.estimated_stepping_batches
         scheduler = optim.lr_scheduler.LambdaLR(
             optimizer,

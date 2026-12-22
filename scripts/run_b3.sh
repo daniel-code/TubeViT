@@ -4,6 +4,8 @@
 #
 # One-click:   bash scripts/run_b3.sh                       # seed 42, arms A C B
 #              SEEDS="43 44" ARMS="A C" bash scripts/run_b3.sh   # Table 7e extra seeds
+#              TAG=b4 ARMS=B bash scripts/run_b3.sh              # rerun B with trained image_head
+#   TAG (default b3) prefixes every output below, so reruns never overwrite B3.
 #   SEEDS / ARMS are space-separated; runs loop seed-major (A43, C43, A44, C44).
 #   Detaches itself (setsid + nohup), so closing the terminal or the launching
 #   Claude task does not stop it. Re-running it while it is alive is refused;
@@ -21,6 +23,7 @@ set -u
 
 SEEDS="${SEEDS:-42}"
 ARMS="${ARMS:-A C B}"
+TAG="${TAG:-b3}"
 for a in $ARMS; do
     [[ $a == A || $a == B || $a == C ]] || { echo "ARMS must be from: A B C (got '$a')"; exit 1; }
 done
@@ -30,9 +33,9 @@ done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA_ROOT="${DATA_ROOT:-$REPO_ROOT/data/raw}"
-LOG="$REPO_ROOT/logs/b3_experiment.log"
-PIDFILE="$REPO_ROOT/logs/b3.pid"
-DONEFILE="$REPO_ROOT/logs/b3.done"
+LOG="$REPO_ROOT/logs/${TAG}_experiment.log"
+PIDFILE="$REPO_ROOT/logs/$TAG.pid"
+DONEFILE="$REPO_ROOT/logs/$TAG.done"
 TRAIN_WEIGHT="tubevit_b_(a+iv)+(d+v)+(e+iv)+(f+v).pt"
 
 cd "$REPO_ROOT" || exit 1
@@ -40,15 +43,15 @@ mkdir -p logs models
 
 if [[ -z "${B3_DETACHED:-}" ]]; then
     if [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-        echo "B3 already running (pid $(cat "$PIDFILE")). tail -f $LOG"
+        echo "$TAG already running (pid $(cat "$PIDFILE")). tail -f $LOG"
         exit 1
     fi
     if pgrep -f "scripts/train.py" >/dev/null; then
         echo "Another scripts/train.py is running; refusing to share the GPU."
         exit 1
     fi
-    SEEDS="$SEEDS" ARMS="$ARMS" B3_DETACHED=1 setsid nohup bash "$0" "$@" >>"$LOG" 2>&1 </dev/null &
-    echo "B3 started (pid $!, seeds: $SEEDS, arms: $ARMS). Log: $LOG"
+    SEEDS="$SEEDS" ARMS="$ARMS" TAG="$TAG" B3_DETACHED=1 setsid nohup bash "$0" "$@" >>"$LOG" 2>&1 </dev/null &
+    echo "$TAG started (pid $!, seeds: $SEEDS, arms: $ARMS). Log: $LOG"
     exit 0
 fi
 
@@ -56,12 +59,12 @@ echo $$ >"$PIDFILE"
 rm -f "$DONEFILE"
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 
-log "=== B3 start — seeds [$SEEDS], arms [$ARMS], commit $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- tubevit scripts/train.py scripts/convert_vit_weight.py || echo ' (dirty)') ==="
+log "=== $TAG start — seeds [$SEEDS], arms [$ARMS], commit $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- tubevit scripts/train.py scripts/convert_vit_weight.py || echo ' (dirty)') ==="
 
 # Rebuild both weight files from the current code so no pre-fix file can slip in.
 log "=== converting weights ==="
-uv run python scripts/convert_vit_weight.py -o weights_b3_independent.pt || { log "convert failed"; exit 1; }
-uv run python scripts/convert_vit_weight.py --interpolated-kernels -o weights_b3_interpolated.pt \
+uv run python scripts/convert_vit_weight.py -o "weights_${TAG}_independent.pt" || { log "convert failed"; exit 1; }
+uv run python scripts/convert_vit_weight.py --interpolated-kernels -o "weights_${TAG}_interpolated.pt" \
     || { log "convert failed"; exit 1; }
 
 latest_tb_version() { ls -d logs/TubeViT/version_* 2>/dev/null | sed 's/.*version_//' | sort -n | tail -1; }
@@ -104,11 +107,11 @@ for seed in $SEEDS; do
     [[ $seed == 42 ]] || sfx="_s$seed"  # seed 42 keeps the original B3 names
     for arm in $ARMS; do
         case $arm in
-        A) run_arm "Arm A seed $seed" "b3_a_video_only$sfx.ckpt" weights_b3_independent.pt \
+        A) run_arm "Arm A seed $seed" "${TAG}_a_video_only$sfx.ckpt" "weights_${TAG}_independent.pt" \
             "${COMMON_ARGS[@]}" --seed "$seed" ;;
-        C) run_arm "Arm C seed $seed" "b3_c_interpolated$sfx.ckpt" weights_b3_interpolated.pt \
+        C) run_arm "Arm C seed $seed" "${TAG}_c_interpolated$sfx.ckpt" "weights_${TAG}_interpolated.pt" \
             "${COMMON_ARGS[@]}" --seed "$seed" --interpolated-kernels ;;
-        B) run_arm "Arm B seed $seed" "b3_b_joint$sfx.ckpt" weights_b3_independent.pt \
+        B) run_arm "Arm B seed $seed" "${TAG}_b_joint$sfx.ckpt" "weights_${TAG}_independent.pt" \
             "${COMMON_ARGS[@]}" --seed "$seed" \
             --image-dataset-path "$DATA_ROOT/imagenette2-320" --image-num-classes 10 ;;
         esac
@@ -116,7 +119,7 @@ for seed in $SEEDS; do
 done
 
 # Leave the default-named weight file as the independent one (what train.py expects by default).
-cp weights_b3_independent.pt "$TRAIN_WEIGHT"
+cp "weights_${TAG}_independent.pt" "$TRAIN_WEIGHT"
 log "=== ALL RUNS COMPLETE ==="
 date >"$DONEFILE"
 rm -f "$PIDFILE"
