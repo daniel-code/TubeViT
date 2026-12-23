@@ -5,6 +5,7 @@
 # One-click:   bash scripts/run_b3.sh                       # seed 42, arms A C B
 #              SEEDS="43 44" ARMS="A C" bash scripts/run_b3.sh   # Table 7e extra seeds
 #              TAG=b4 ARMS=B bash scripts/run_b3.sh              # rerun B with trained image_head
+#              TAG=b5 POS_EMBED=learned ARMS=A bash scripts/run_b3.sh   # learned pos ablation
 #   TAG (default b3) prefixes every output below, so reruns never overwrite B3.
 #   SEEDS / ARMS are space-separated; runs loop seed-major (A43, C43, A44, C44).
 #   Detaches itself (setsid + nohup), so closing the terminal or the launching
@@ -24,6 +25,7 @@ set -u
 SEEDS="${SEEDS:-42}"
 ARMS="${ARMS:-A C B}"
 TAG="${TAG:-b3}"
+POS_EMBED="${POS_EMBED:-sincos}"
 for a in $ARMS; do
     [[ $a == A || $a == B || $a == C ]] || { echo "ARMS must be from: A B C (got '$a')"; exit 1; }
 done
@@ -50,7 +52,7 @@ if [[ -z "${B3_DETACHED:-}" ]]; then
         echo "Another scripts/train.py is running; refusing to share the GPU."
         exit 1
     fi
-    SEEDS="$SEEDS" ARMS="$ARMS" TAG="$TAG" B3_DETACHED=1 setsid nohup bash "$0" "$@" >>"$LOG" 2>&1 </dev/null &
+    SEEDS="$SEEDS" ARMS="$ARMS" TAG="$TAG" POS_EMBED="$POS_EMBED" B3_DETACHED=1 setsid nohup bash "$0" "$@" >>"$LOG" 2>&1 </dev/null &
     echo "$TAG started (pid $!, seeds: $SEEDS, arms: $ARMS). Log: $LOG"
     exit 0
 fi
@@ -59,12 +61,12 @@ echo $$ >"$PIDFILE"
 rm -f "$DONEFILE"
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 
-log "=== $TAG start — seeds [$SEEDS], arms [$ARMS], commit $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- tubevit scripts/train.py scripts/convert_vit_weight.py || echo ' (dirty)') ==="
+log "=== $TAG start — seeds [$SEEDS], arms [$ARMS], pos [$POS_EMBED], commit $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- tubevit scripts/train.py scripts/convert_vit_weight.py || echo ' (dirty)') ==="
 
 # Rebuild both weight files from the current code so no pre-fix file can slip in.
 log "=== converting weights ==="
-uv run python scripts/convert_vit_weight.py -o "weights_${TAG}_independent.pt" || { log "convert failed"; exit 1; }
-uv run python scripts/convert_vit_weight.py --interpolated-kernels -o "weights_${TAG}_interpolated.pt" \
+uv run python scripts/convert_vit_weight.py --pos-embed "$POS_EMBED" -o "weights_${TAG}_independent.pt" || { log "convert failed"; exit 1; }
+uv run python scripts/convert_vit_weight.py --pos-embed "$POS_EMBED" --interpolated-kernels -o "weights_${TAG}_interpolated.pt" \
     || { log "convert failed"; exit 1; }
 
 latest_tb_version() { ls -d logs/TubeViT/version_* 2>/dev/null | sed 's/.*version_//' | sort -n | tail -1; }
