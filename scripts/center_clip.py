@@ -66,7 +66,15 @@ def batches(root, items, batch_size=32, ahead=3):
 
 
 def build(state):
-    model = TubeViT(CLASSES, [3, FRAMES, SIZE, SIZE], num_layers=12, num_heads=12, hidden_dim=DIM, mlp_dim=3072)
+    model = TubeViT(
+        CLASSES,
+        [3, FRAMES, SIZE, SIZE],
+        num_layers=12,
+        num_heads=12,
+        hidden_dim=DIM,
+        mlp_dim=3072,
+        interpolated_kernels="sparse_tubes_tokenizer.conv_proj_weight" in state,
+    )
     model.load_state_dict(state)
     return model.eval().cuda()
 
