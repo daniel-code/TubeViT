@@ -27,7 +27,15 @@ from tubevit.model import TubeViT
     help="Produce weights for the interpolated-kernel variant (single shared kernel). "
     "Default produces independent per-tube weights (paper main results).",
 )
-def main(num_classes, frames_per_clip, video_size, output_path, interpolated_kernels):
+@click.option(
+    "--pos-embed",
+    type=click.Choice(["sincos", "learned"]),
+    default="sincos",
+    show_default=True,
+    help="sincos: fixed 3D sincos (paper). learned: pretrained ViT spatial pos embedding sampled at each "
+    "tube token's physical centre (ablation; carries no temporal position).",
+)
+def main(num_classes, frames_per_clip, video_size, output_path, interpolated_kernels, pos_embed):
     x = np.random.random((1, 3, frames_per_clip, video_size[0], video_size[1]))
     x = Tensor(x)
     print("x: ", x.shape)
@@ -71,9 +79,28 @@ def main(num_classes, frames_per_clip, video_size, output_path, interpolated_ker
     # pretrained encoder sees mostly position (ImageNet zero-shot drops to near chance), so match
     # it to the pretrained scale. pos_embedding is a buffer, so the scale travels with the weight file.
     pos = model.pos_embedding
-    pos.mul_(vit_pos[0, 1:].norm(dim=-1).mean() / pos.norm(dim=-1).mean())
+    if pos_embed == "learned":
+        pos.copy_(sample_learned_pos(vit_pos[0, 1:], model))
+    else:
+        pos.mul_(vit_pos[0, 1:].norm(dim=-1).mean() / pos.norm(dim=-1).mean())
 
     torch.save(model.state_dict(), output_path)
+
+
+def sample_learned_pos(vit_pos: Tensor, model: TubeViT) -> Tensor:
+    """Bilinearly sample the ViT patch pos embedding (N, D) at every tube token's spatial centre."""
+    grid_size = int(len(vit_pos) ** 0.5)
+    _, _, height, width = model.video_shape.tolist()
+    centres = []
+    for kernel, stride, offset in zip(model.kernel_sizes, model.strides, model.offsets):
+        t, h, w = model._calc_conv_shape(kernel, stride, offset).tolist()
+        y = (torch.arange(h) * stride[1] + offset[1] + kernel[1] / 2) / height * 2 - 1
+        x = (torch.arange(w) * stride[2] + offset[2] + kernel[2] / 2) / width * 2 - 1
+        yy, xx = torch.meshgrid(y, x, indexing="ij")
+        centres.append(torch.stack([xx, yy], dim=-1).reshape(-1, 2).repeat(t, 1))
+    grid = torch.cat(centres)[None, None]
+    table = vit_pos.T.reshape(1, -1, grid_size, grid_size)
+    return F.grid_sample(table, grid, padding_mode="border", align_corners=False)[0, :, 0].T
 
 
 def inflate_patch_kernel(weight: Tensor, kernel_size) -> Tensor:

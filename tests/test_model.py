@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 import torch
 
@@ -258,6 +260,21 @@ class TestTubeViTLightningModule:
             warmup_steps=500,
         )
         assert m.hparams.warmup_steps == 500
+
+    def test_optimizer_covers_image_head(self):
+        m = TubeViTLightningModule(
+            num_classes=NUM_CLASSES,
+            video_shape=VIDEO_SHAPE,
+            num_layers=NUM_LAYERS,
+            num_heads=NUM_HEADS,
+            hidden_dim=HIDDEN_DIM,
+            mlp_dim=MLP_DIM,
+            image_num_classes=5,
+        )
+        m.trainer = SimpleNamespace(estimated_stepping_batches=10)
+        optimizer = m.configure_optimizers()["optimizer"]
+        optimized = {id(p) for group in optimizer.param_groups for p in group["params"]}
+        assert optimized == {id(p) for p in m.parameters() if p.requires_grad}
 
 
 class TestApplyS2d:
