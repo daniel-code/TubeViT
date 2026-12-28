@@ -5,7 +5,8 @@
 1. **Table 5（joint > video-only）依事先訂的判準通過。** 3 個 seed 都是 B > A，best `val_acc` 平均差 +1.37 pt（門檻 1.0）。
 2. **優勢小，且取決於評估方式。** Video-level 平均 +0.88 pt，95% CI −0.27 ～ +2.02，包含 0；只看中央 clip 則沒有差距（−0.05）。適合的寫法是「小幅且方向大致一致的優勢，約 1 pt」，不是重現論文的 +5.9 pt（Table 5，K600，ViT-L）。
 3. **B3 / B4 的 +6.44 / +4.08 pt 不應再引用為 joint training 的效果。** 換掉不合的 position embedding 後，大部分差距消失。
-4. 結論限於 learned pos、3 epochs、ImageNet ViT-B/16 初始化，不是論文的 fixed sincos 設定。
+4. **模型沒有用到時間順序。** 打亂或倒放 frame，video-level 準確率變化都在 ±0.4 pt 內（見「時間順序測試」）。
+5. 結論限於 learned pos、3 epochs、ImageNet ViT-B/16 初始化，不是論文的 fixed sincos 設定。
 
 ## 設定
 
@@ -53,6 +54,24 @@ B − A：best +1.54 / +1.03 / +1.54（平均 **+1.37**），final +1.53 / +1.03
 
 - Best：`logs/TubeViT/version_{26,27,28,29}/checkpoints/best-*.ckpt`；final：`models/b8_{a_video_only,b_joint}_s{43,44}.ckpt`
 
+## 時間順序測試（2026-12-28）
+
+用 `evaluate_video.py --frame-order` 改變輸入 clip 的 frame 順序，重新評估既有 best checkpoint，不重新訓練。數字為 video-level 準確率與正常輸入的差距（pt），3 個 seed 平均，括號為 95% CI（同上，對影片群組 bootstrap）。
+
+| Arm | 正常（3 個 seed） | 隨機打亂 | 倒放 | 靜止（重複中間 frame） |
+|---|---|---|---|---|
+| A（learned pos） | 75.01 / 75.57 / 75.33 | −0.24 [−0.79, +0.31] | −0.14 [−0.65, +0.38] | **−2.27** [−3.14, −1.41] |
+| B（joint，learned pos） | 75.99 / 75.94 / 76.63 | +0.08 [−0.47, +0.62] | +0.19 [−0.33, +0.71] | **−1.91** [−2.59, −1.22] |
+| B3 A（fixed sincos，有時間位置） | 58.99 / 59.76 / 59.68 | +0.09 [−0.40, +0.60] | −0.39 [−0.87, +0.09] | 未測 |
+
+- **模型沒有用到時間順序**：事先訂的判準是打亂與倒放都在 ±1 pt 內，三組都符合。
+- 多張 frame 相對單張約有 2 pt 的幫助，來自看到更多畫面，而不是先後順序。
+- B3 A 有 temporal sincos，同樣不受順序影響，因此在 UCF101 上加入時間位置大概沒有幫助，不另外訓練驗證。
+- 較可能的原因是 UCF101 多半能從場景與物件辨認動作；未直接驗證，也可能與 ImageNet 初始化或訓練長度有關。
+- **對 Table 5 / 7e 的影響**：結果仍有效，但比較的主要是畫面辨識能力，不能用來說明 tube tokenizer 的動作建模能力。
+
+原始輸出：`logs/b8_frame_order.log`、`logs/b3_frame_order.log`（未納入版本控制）。
+
 ## 下一步
 
-Learned pos 沒有時間位置，模型可能只在辨認畫面內容。用 `evaluate_video.py --frame-order` 打亂 frame 順序，檢查現有 checkpoint 是否用到時間資訊。
+UCF101 階段收尾。要驗證影片（動作）能力，應改用依賴動作順序的資料集，例如論文也用過的 Something-Something V2：先跑 Arm A 並重做打亂測試，確認該資料集測得到時間能力，再比較 position embedding、joint training 與 kernel。
